@@ -155,6 +155,129 @@ runTests() {
   callIya -f
   testExitCode "some of the exclusions passed via .iyarc are missing and --fail-on-missing-exclusions is passed" "1" "$?"
 
+  # tests 22-33 exercise the yarn 4 (berry) dialect. The mock yarn reports
+  # version 4 and emits berry-shaped `yarn npm audit --json` output for the
+  # same advisory set, so the expected exit codes match the yarn 1 tests.
+  # Test 33 guards that the berry fixtures keep matching the real yarn 4
+  # output format (verified against yarn 4.9.2).
+
+  useFixtureProject vunerable-berry
+
+  # test 22
+  callIya
+  testExitCode "yarn 4: vulnerabilities are present and nothing is excluded" "12" "$?"
+
+  # test 23
+  excludedAdvisories=$(<${scriptPath}/mocks/test-2.args)
+  callIya -e "${excludedAdvisories}"
+  testExitCode "yarn 4: vulnerabilities are present and they are excluded on the command line" "0" "$?"
+
+  # test 24
+  callIya -i
+  testExitCode "yarn 4: dev dependencies flag is present then dev vulnerabilities are ignored" "9" "$?"
+
+  # test 25
+  callIya -s moderate
+  testExitCode "yarn 4: min severity is moderate" "11" "$?"
+
+  # test 26
+  callIya -s high
+  testExitCode "yarn 4: min severity is high" "7" "$?"
+
+  # test 27
+  callIya -e 3,8,28,29,535,880,1469,1594
+  testExitCode "yarn 4: npm advisory ids can be excluded on the command line" "4" "$?"
+
+  # test 28
+  rm -f .iyarc
+  touch .iyarc
+  cp ${scriptPath}/mocks/test-17.iyarc .iyarc
+  callIya -f
+  testExitCode "yarn 4: some of the exclusions passed via .iyarc are missing and --fail-on-missing-exclusions is passed" "1" "$?"
+
+  # test 29
+  callIya -q -of yarn-json -op berry-report.ndjson
+  testExitCode "yarn 4: a yarn-json report is produced" "12" "$?"
+
+  advisoryLineCount=$(grep -c '"type":"auditAdvisory"' berry-report.ndjson)
+  summaryLineCount=$(grep -c '"type":"auditSummary"' berry-report.ndjson)
+
+  if [ "${advisoryLineCount}" != "12" ] || [ "${summaryLineCount}" != "1" ]; then
+    echo "✗ TEST FAILURE: Expected 12 auditAdvisory lines and 1 auditSummary line in the yarn-json report - got ${advisoryLineCount} and ${summaryLineCount}"
+    testFailed=true
+  fi
+
+  # test 30
+  callIya --yarn-major 1
+  testExitCode "yarn 4: --yarn-major 1 forces the yarn 1 command which yarn 4 rejects" "1" "$?"
+
+  # test 31
+  callIya --yarn-major 3
+  testExitCode "yarn 4: --yarn-major with an unsupported version is rejected" "1" "$?"
+
+  # test 32
+  useFixtureProject unsupported
+  callIya
+  testExitCode "yarn 2 is rejected as an unsupported version" "1" "$?"
+
+  # test 33
+  # Guards the yarn 4 fixture format: every line of the berry fixtures must
+  # match the NDJSON shape emitted by a real `yarn npm audit --json` (last
+  # verified against yarn 4.9.2): top-level `value` + `children`, with
+  # children carrying ID, Issue, URL, Severity, Vulnerable Versions,
+  # Tree Versions and Dependents.
+  for berryFixture in vulnerable-berry empty-berry; do
+    formatError="$(node -e '
+      const fs = require("fs")
+      const file = process.argv[1]
+      const severityLevels = ["low", "moderate", "high", "critical"]
+      const expectedKeys = ["Dependents", "ID", "Issue", "Severity", "Tree Versions", "URL", "Vulnerable Versions"]
+
+      const lines = fs
+        .readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+
+      for (const [index, line] of lines.entries()) {
+        const parsed = JSON.parse(line)
+        const where = `${file}:${index + 1}`
+
+        const assert = (condition, message) => {
+          if (!condition) {
+            throw new Error(`${where}: ${message}`)
+          }
+        }
+
+        const topKeys = Object.keys(parsed).sort().join()
+        const childKeys = Object.keys(parsed.children || {}).sort().join()
+
+        assert(topKeys === "children,value", `unexpected top-level keys: ${topKeys}`)
+        assert(childKeys === expectedKeys.join(), `unexpected children keys: ${childKeys}`)
+        assert(typeof parsed.children.ID === "number", "ID is not a number")
+        assert(severityLevels.includes(parsed.children.Severity), `unknown Severity: ${parsed.children.Severity}`)
+        assert(
+          /GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}/.test(parsed.children.URL),
+          `URL contains no GHSA id: ${parsed.children.URL}`
+        )
+        assert(
+          Array.isArray(parsed.children.Dependents) && parsed.children.Dependents.length > 0,
+          "Dependents is not a non-empty array"
+        )
+        assert(Array.isArray(parsed.children["Tree Versions"]), "Tree Versions is not an array")
+        assert(
+          typeof parsed.children["Vulnerable Versions"] === "string",
+          "Vulnerable Versions is not a string"
+        )
+      }
+    ' "${scriptPath}/mocks/fixtures/${berryFixture}.ndjson" 2>&1)"
+
+    if [ -n "${formatError}" ]; then
+      echo "✗ TEST FAILURE: the yarn 4 berry fixtures do not match the real yarn 4 audit output format"
+      echo "${formatError}"
+      testFailed=true
+    fi
+  done
+
   # tests 18-21 run without a fixture project so the mock reports no
   # advisories at all
 

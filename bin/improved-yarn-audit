@@ -7,7 +7,7 @@ const {
   createWriteStream,
   mkdtempSync,
   readFileSync,
-  rmdirSync,
+  rmSync,
   statSync,
   writeFileSync,
   unlinkSync
@@ -24,11 +24,14 @@ const isWindows = platform === "win32"
 
 const packageInfo = require(joinPath(__dirname, "..", "package.json"))
 
+const supportedYarnMajors = [1, 4]
+
 const optionFlags = {
   outputFormat: ["--output-format", "-of"],
   outputPath: ["--output-path", "-op"],
   severity: ["--min-severity", "-s"],
   exclude: ["--exclude", "-e"],
+  yarnMajor: ["--yarn-major"],
   retryNetworkIssues: ["--retry-on-network-failure", "-r"],
   ignoreDevDependencies: ["--ignore-dev-deps", "-i"],
   failOnMissingExclusions: ["--fail-on-missing-exclusions", "-f"],
@@ -67,9 +70,101 @@ let failOnMissingAdvisoryExclusions = false
 let debugEnabled = false
 let shouldRetryNetworkErrors = false
 let auditResultsFilePath = "/dev/null"
+let yarnMajorOverride = null
+let detectedYarnMajor = null
 
 function severityShouldBeIgnored(severity) {
   return severityToIntMap[severity] < minSeverity
+}
+
+function detectYarnMajor() {
+  if (yarnMajorOverride !== null) {
+    return yarnMajorOverride
+  }
+
+  if (detectedYarnMajor !== null) {
+    return detectedYarnMajor
+  }
+
+  const yarnBinary = isWindows ? "yarn.cmd" : "yarn"
+  const versionOutput = execSync(`${yarnBinary} --version`, {
+    shell: isWindows
+  }).toString().trim()
+
+  const major = parseInt(versionOutput, 10)
+
+  if (!supportedYarnMajors.includes(major)) {
+    errorAndExit(
+      `ERROR: Yarn ${versionOutput} is not supported - improved-yarn-audit supports Yarn 1 and Yarn 4 only`
+    )
+  }
+
+  detectedYarnMajor = major
+
+  logDebug(`Detected yarn major version: ${major}`)
+
+  return major
+}
+
+function normalizeBerryAuditLine(parsed) {
+  const children = parsed && parsed.children
+
+  if (
+    typeof children !== "object" ||
+    children === null ||
+    typeof children.ID !== "number"
+  ) {
+    // Skip lines that are not advisories (e.g. deprecation notices)
+    return null
+  }
+
+  const moduleName = parsed.value
+  const url = children.URL
+  const severity =
+    typeof children.Severity === "string"
+      ? children.Severity.toLowerCase()
+      : children.Severity
+  const ghsaMatch =
+    typeof url === "string"
+      ? url.match(/GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}/)
+      : null
+  const vulnerableVersions = children["Vulnerable Versions"]
+  const treeVersions = Array.isArray(children["Tree Versions"])
+    ? children["Tree Versions"]
+    : []
+
+  return {
+    id: children.ID,
+    title: children.Issue,
+    url,
+    severity,
+    cwe: [],
+    cvss: null,
+    github_advisory_id: ghsaMatch ? ghsaMatch[0] : undefined,
+    vulnerable_versions: vulnerableVersions,
+    findings: [
+      {
+        id: children.ID,
+        title: children.Issue,
+        url,
+        severity,
+        cwe: [],
+        cvss: null,
+        module_name: moduleName,
+        version: treeVersions[0],
+        vulnerable_versions: vulnerableVersions,
+        paths: [moduleName],
+        on_conflict: null
+      }
+    ],
+    _resolution: {
+      // Yarn 4 does not report resolution metadata. Dev dependencies are
+      // filtered out by yarn itself when --ignore-dev-deps is used.
+      dev: false,
+      optional: false,
+      bundled: false
+    }
+  }
 }
 
 function flatMap(arr, callback) {
@@ -266,6 +361,12 @@ function parseAuditJson(jsonString) {
 async function getAuditSummary() {
   logDebug("Getting yarn audit summary")
 
+  if (detectYarnMajor() === 4) {
+    // Yarn 4 does not emit an audit summary line; createJsonReport fills in
+    // the vulnerability counts from the normalized advisories
+    return { type: "auditSummary", data: { vulnerabilities: {} } }
+  }
+
   let auditSummary = ""
 
   await iterateOverAuditResults((l) => (auditSummary = l))
@@ -357,10 +458,25 @@ async function streamYarnAuditOutput(auditParams, auditResultsFileStream) {
 }
 
 async function invokeYarnAudit() {
-  const auditParams = ["audit", "--json", `--level=${minSeverityName}`]
+  const yarnMajor = detectYarnMajor()
+
+  const auditParams =
+    yarnMajor === 4
+      ? [
+          "npm",
+          "audit",
+          "--json",
+          `--severity=${minSeverityName}`,
+          "--recursive"
+        ]
+      : ["audit", "--json", `--level=${minSeverityName}`]
 
   if (ignoreDevDependencies) {
-    auditParams.push("--groups=dependencies")
+    if (yarnMajor === 4) {
+      auditParams.push("--environment", "production")
+    } else {
+      auditParams.push("--groups=dependencies")
+    }
   }
 
   cleanupAuditResultsFile()
@@ -381,8 +497,25 @@ async function invokeYarnAudit() {
   return exitCode
 }
 
+async function hasParseableAuditOutput() {
+  let parseable = false
+
+  await iterateOverAuditResults((line) => {
+    try {
+      JSON.parse(line)
+      parseable = true
+    } catch {
+      // ignore unparseable lines
+    }
+  })
+
+  return parseable
+}
+
 async function runYarnAudit() {
   log("Running yarn audit...\n")
+
+  const yarnMajor = detectYarnMajor()
 
   const exitCode = await invokeYarnAudit()
 
@@ -400,6 +533,34 @@ async function runYarnAudit() {
 
   if (networkErrorHasOccurred) {
     return await handleAuditNetworkError()
+  }
+
+  if (yarnMajor === 4) {
+    // `yarn npm audit` exits non-zero whenever advisories are reported, so a
+    // non-zero exit code is only an error when nothing parseable was produced
+    if (exitCode !== 0) {
+      const hasOutput =
+        existsSync(auditResultsFilePath) &&
+        (await hasParseableAuditOutput())
+
+      if (!hasOutput) {
+        if (shouldRetryNetworkErrors) {
+          console.error(
+            "ERROR: Network error occurred when querying audit registry, retrying...\n"
+          )
+
+          await sleep(1000)
+
+          return await runYarnAudit()
+        }
+
+        errorAndExit(
+          `ERROR: Yarn audit error:\n${await dumpAuditResultsAsString()}`
+        )
+      }
+    }
+
+    return
   }
 
   if (exitCode === 1) {
@@ -472,18 +633,49 @@ async function runAuditReport() {
   let devDependencyAdvisories = []
   let devDependencyAdvisoryIds = []
 
+  const yarnMajor = detectYarnMajor()
+
   await iterateOverAuditResults((resultJson) => {
-    const potentialResult = parseAuditJson(resultJson)
+    let result
 
-    if (
-      typeof potentialResult.type !== "string" ||
-      potentialResult.type !== "auditAdvisory"
-    ) {
-      return
+    if (yarnMajor === 4) {
+      result = normalizeBerryAuditLine(parseAuditJson(resultJson))
+
+      if (!result) {
+        return
+      }
+
+      const existing = allAdvisories.find((a) => a.id === result.id)
+
+      if (existing) {
+        // Yarn 4 reports one line per (advisory, package) pair; merge the
+        // findings so the advisory is only counted once, like yarn 1 output
+        result.findings.forEach((finding) => {
+          const alreadyReported = existing.findings.some(
+            (existingFinding) =>
+              existingFinding.paths.join(">") === finding.paths.join(">")
+          )
+
+          if (!alreadyReported) {
+            existing.findings.push(finding)
+          }
+        })
+
+        return
+      }
+    } else {
+      const potentialResult = parseAuditJson(resultJson)
+
+      if (
+        typeof potentialResult.type !== "string" ||
+        potentialResult.type !== "auditAdvisory"
+      ) {
+        return
+      }
+
+      result = potentialResult.data.advisory
+      result._resolution = potentialResult.data.resolution
     }
-
-    const result = potentialResult.data.advisory
-    result._resolution = potentialResult.data.resolution
 
     allAdvisories.push(result)
 
@@ -538,7 +730,8 @@ async function withTempDir(action, cleanupAction) {
   } finally {
     await cleanupAction()
 
-    rmdirSync(tempDirPath, { recursive: true })
+    // rmdirSync's recursive option was removed in Node 26 - use rmSync
+    rmSync(tempDirPath, { recursive: true, force: true })
   }
 }
 
@@ -571,6 +764,7 @@ Options:
   --fail-on-missing-exclusions, -f    Return a non-zero exit code when advisory exclusions are no longer detected by yarn audit
   --output-path, -op                  The path to the output file to write audit reports to - if not provided stdout is used
   --output-format, -of                The format of the audit report to produce (text, json or yarn-json) - default is text
+  --yarn-major                        The yarn major version to use (1 or 4) - by default this is auto-detected using yarn --version
   --quiet, -q                         Don't print out any log lines to stdout, only audit reports
   --debug, -d                         Print out raw audit report's and advisory details
   --version, -v                       Print version info and exit
@@ -698,6 +892,18 @@ function parseCommandLineArgs() {
       } else {
         errorAndExit(`ERROR: Unable to parse --exclude option value: ${b}`)
       }
+    }
+
+    if (isFlag(optionFlags.yarnMajor, a) && !isNullOrEmpty(b)) {
+      const major = parseInt(b.trim(), 10)
+
+      if (!supportedYarnMajors.includes(major)) {
+        errorAndExit(
+          `ERROR: Unsupported yarn major version: ${b.trim()} - supported versions are ${supportedYarnMajors.join(" and ")}`
+        )
+      }
+
+      yarnMajorOverride = major
     }
 
     if (isFlag(optionFlags.severity, a) && !isNullOrEmpty(b)) {
