@@ -7,38 +7,184 @@ set -euo pipefail
 # `yarn` invocation made by bin/improved-yarn-audit lands here instead of a
 # real yarn install/audit.
 #
-# Only `yarn audit --json` is implemented: it prints a canned audit report
-# (NDJSON, the same line-per-advisory shape as real `yarn audit --json`
-# output) and exits 0, like a real audit of a project with vulnerabilities.
+# Implemented commands:
 #
-# The fixture to report is selected by a sentinel comment on the first line of
-# the yarn.lock in the current working directory:
+#   yarn --version            -> prints the version implied by the sentinels
+#   yarn audit --json ...     -> yarn 1 classic audit (NDJSON auditAdvisory
+#                                lines + auditSummary), exits 0
+#   yarn npm audit --json ... -> yarn 4 berry audit (NDJSON table-shape
+#                                lines), exits 1 when advisories are reported
+#                                and 0 when none are, like real yarn 4
 #
-#   # mock-fixture: vulnerable  -> fixtures/vulnerable.ndjson
-#   # mock-fixture: huge        -> fixtures/huge.ndjson
-#   no yarn.lock                -> fixtures/empty.ndjson
+# Behaviour is selected by sentinel comments in the first lines of the
+# yarn.lock in the current working directory:
+#
+#   # mock-yarn: <major>      -> the yarn major version to emulate
+#                                (1, 2, 3 or 4; defaults to 1)
+#   # mock-fixture: <name>    -> the audit fixture to report:
+#     vulnerable              -> fixtures/vulnerable.ndjson or
+#                                fixtures/vulnerable-berry.ndjson
+#     huge                    -> fixtures/huge.ndjson
+#     (anything else / no lock) -> fixtures/empty.ndjson or
+#                                fixtures/empty-berry.ndjson
+#
+# Yarn 1 refuses `yarn npm audit` and yarn 4 refuses `yarn audit`, and the
+# mock reproduces both errors so the tool's dialect routing can be tested.
 
 scriptDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fixtureDir="${scriptDir}/../fixtures"
 
-if [ "${1:-}" != "audit" ]; then
-  echo "mock yarn: unsupported command: $*" >&2
-  exit 0
-fi
+# --- Read sentinels from the yarn.lock header (if present) ---------------
 
-fixture="empty.ndjson"
+mockYarnMajor="1"
+mockFixture="empty"
 
 if [ -f yarn.lock ]; then
-  sentinel="$(head -n 1 yarn.lock)"
+  lockHeader="$(head -n 10 yarn.lock)"
 
-  case "${sentinel}" in
-    "# mock-fixture: vulnerable")
+  versionLine="$(printf '%s\n' "${lockHeader}" | grep -m1 '^# mock-yarn:' || true)"
+
+  if [ -n "${versionLine}" ]; then
+    mockYarnMajor="${versionLine#\# mock-yarn: }"
+  fi
+
+  fixtureLine="$(printf '%s\n' "${lockHeader}" | grep -m1 '^# mock-fixture:' || true)"
+
+  if [ -n "${fixtureLine}" ]; then
+    mockFixture="${fixtureLine#\# mock-fixture: }"
+  fi
+fi
+
+case "${mockYarnMajor}" in
+  1) mockYarnVersion="1.29.2" ;;
+  2) mockYarnVersion="2.4.3" ;;
+  3) mockYarnVersion="3.8.7" ;;
+  4) mockYarnVersion="4.9.2" ;;
+  *)
+    echo "mock yarn: unknown mock-yarn major version: ${mockYarnMajor}" >&2
+    exit 1
+    ;;
+esac
+
+# --- yarn 1 classic: `yarn audit --json` ---------------------------------
+
+runClassicAudit() {
+  local fixture="empty.ndjson"
+
+  case "${mockFixture}" in
+    vulnerable)
       fixture="vulnerable.ndjson"
       ;;
-    "# mock-fixture: huge")
+    huge)
       fixture="huge.ndjson"
       ;;
   esac
-fi
 
-cat "${fixtureDir}/${fixture}"
+  cat "${fixtureDir}/${fixture}"
+}
+
+# --- yarn 4 berry: `yarn npm audit --json` --------------------------------
+
+runBerryAudit() {
+  local fixture="empty-berry.ndjson"
+
+  case "${mockFixture}" in
+    vulnerable)
+      fixture="vulnerable-berry.ndjson"
+      ;;
+  esac
+
+  local output
+
+  if [[ "$*" == *"--environment production"* ]]; then
+    # Emulate `--environment production`: yarn 4 filters advisories for dev
+    # dependencies out of its own report before printing anything, so drop
+    # lines whose vulnerable package is a devDependency of the project.
+    output="$(
+      node -e '
+        const fs = require("fs")
+
+        let devDependencies = []
+
+        try {
+          devDependencies = Object.keys(
+            JSON.parse(fs.readFileSync("package.json", "utf8")).devDependencies || {}
+          )
+        } catch {}
+
+        const lines = []
+        const readline = require("readline")
+
+        readline
+          .createInterface({ input: process.stdin })
+          .on("line", (line) => lines.push(line))
+          .on("close", () => {
+            const report = lines
+              .filter((line) => {
+                try {
+                  return !devDependencies.includes(JSON.parse(line).value)
+                } catch {
+                  return true
+                }
+              })
+              .map((line) => `${line}\n`)
+              .join("")
+
+            process.stdout.write(report)
+          })
+      ' <"${fixtureDir}/${fixture}"
+    )"
+  else
+    output="$(cat "${fixtureDir}/${fixture}")"
+  fi
+
+  if [ -n "${output}" ]; then
+    printf '%s\n' "${output}"
+  fi
+
+  local advisoryCount
+  advisoryCount="$(printf '%s\n' "${output}" | grep -c '"ID":' || true)"
+
+  # Real `yarn npm audit` exits non-zero when advisories are reported,
+  # regardless of --json.
+  if [ "${advisoryCount}" -gt 0 ]; then
+    exit 1
+  fi
+
+  exit 0
+}
+
+# --- Command dispatch -----------------------------------------------------
+
+command="${1:-}"
+
+case "${command}" in
+  --version | -v)
+    echo "${mockYarnVersion}"
+    ;;
+  audit)
+    if [ "${mockYarnMajor}" != "1" ]; then
+      echo "error Command \"audit\" not found." >&2
+      exit 1
+    fi
+
+    runClassicAudit
+    ;;
+  npm)
+    if [ "${2:-}" != "audit" ]; then
+      echo "mock yarn: unsupported command: $*" >&2
+      exit 1
+    fi
+
+    if [ "${mockYarnMajor}" != "4" ]; then
+      echo "error Command \"npm audit\" not found." >&2
+      exit 1
+    fi
+
+    runBerryAudit "${@:3}"
+    ;;
+  *)
+    echo "mock yarn: unsupported command: $*" >&2
+    exit 0
+    ;;
+esac
