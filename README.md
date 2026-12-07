@@ -36,6 +36,11 @@ Note that `yarn npm audit` (yarn 4) exits non-zero whenever advisories are
 reported - improved-yarn-audit accounts for this, and its own exit code always
 means the number of reported (non-excluded) advisories.
 
+## Requirements
+
+- Node.js 22 or later (the current LTS is Node 26)
+- Yarn 1 or Yarn 4 (see [Yarn Version Support](#yarn-version-support) above)
+
 ## Installing
 
 Run:

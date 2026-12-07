@@ -10,6 +10,9 @@
   "author": "Matthew Snoddy",
   "main": "bin/improved-yarn-audit",
   "bin": "bin/improved-yarn-audit",
+  "engines": {
+    "node": ">=22"
+  },
   "files": [
     "README.md",
     "bin/yarn-audit"
