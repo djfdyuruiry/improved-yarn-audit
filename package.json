@@ -15,6 +15,7 @@
     "bin/yarn-audit"
   ],
   "scripts": {
-    "test": "./test/test.sh"
+    "test": "./test/test.sh && ./test/integration.sh",
+    "test:integration": "./test/integration.sh"
   }
 }
