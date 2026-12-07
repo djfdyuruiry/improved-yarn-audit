@@ -36,7 +36,9 @@ asserts.
   `yarn test:integration`): installs the real yarn 1 and yarn 4 (npm temp
   prefix + corepack), builds a project for each with the latest express, and
   asserts the tool reports zero advisories against the real registry audit.
-  Requires network.
+  Requires network. Node.js 25+ no longer ships corepack, so the suite falls
+  back to installing corepack from npm when it isn't on `PATH` (Node 26, one
+  of the CI-tested versions, has no corepack) — don't remove that fallback.
 - `test/mocks/bin/yarn` — mock `yarn` binary placed on `PATH` during tests; prints
   audit fixtures instead of calling the real Yarn. Handles `--version`, the yarn 1
   `audit` command, and the yarn 4 `npm audit` command (including emulating
