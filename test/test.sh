@@ -155,6 +155,69 @@ runTests() {
   callIya -f
   testExitCode "some of the exclusions passed via .iyarc are missing and --fail-on-missing-exclusions is passed" "1" "$?"
 
+  # tests 22-32 exercise the yarn 4 (berry) dialect. The mock yarn reports
+  # version 4 and emits berry-shaped `yarn npm audit --json` output for the
+  # same advisory set, so the expected exit codes match the yarn 1 tests
+
+  useFixtureProject vunerable-berry
+
+  # test 22
+  callIya
+  testExitCode "yarn 4: vulnerabilities are present and nothing is excluded" "12" "$?"
+
+  # test 23
+  excludedAdvisories=$(<${scriptPath}/mocks/test-2.args)
+  callIya -e "${excludedAdvisories}"
+  testExitCode "yarn 4: vulnerabilities are present and they are excluded on the command line" "0" "$?"
+
+  # test 24
+  callIya -i
+  testExitCode "yarn 4: dev dependencies flag is present then dev vulnerabilities are ignored" "9" "$?"
+
+  # test 25
+  callIya -s moderate
+  testExitCode "yarn 4: min severity is moderate" "11" "$?"
+
+  # test 26
+  callIya -s high
+  testExitCode "yarn 4: min severity is high" "7" "$?"
+
+  # test 27
+  callIya -e 3,8,28,29,535,880,1469,1594
+  testExitCode "yarn 4: npm advisory ids can be excluded on the command line" "4" "$?"
+
+  # test 28
+  rm -f .iyarc
+  touch .iyarc
+  cp ${scriptPath}/mocks/test-17.iyarc .iyarc
+  callIya -f
+  testExitCode "yarn 4: some of the exclusions passed via .iyarc are missing and --fail-on-missing-exclusions is passed" "1" "$?"
+
+  # test 29
+  callIya -q -of yarn-json -op berry-report.ndjson
+  testExitCode "yarn 4: a yarn-json report is produced" "12" "$?"
+
+  advisoryLineCount=$(grep -c '"type":"auditAdvisory"' berry-report.ndjson)
+  summaryLineCount=$(grep -c '"type":"auditSummary"' berry-report.ndjson)
+
+  if [ "${advisoryLineCount}" != "12" ] || [ "${summaryLineCount}" != "1" ]; then
+    echo "✗ TEST FAILURE: Expected 12 auditAdvisory lines and 1 auditSummary line in the yarn-json report - got ${advisoryLineCount} and ${summaryLineCount}"
+    testFailed=true
+  fi
+
+  # test 30
+  callIya --yarn-major 1
+  testExitCode "yarn 4: --yarn-major 1 forces the yarn 1 command which yarn 4 rejects" "1" "$?"
+
+  # test 31
+  callIya --yarn-major 3
+  testExitCode "yarn 4: --yarn-major with an unsupported version is rejected" "1" "$?"
+
+  # test 32
+  useFixtureProject unsupported
+  callIya
+  testExitCode "yarn 2 is rejected as an unsupported version" "1" "$?"
+
   # tests 18-21 run without a fixture project so the mock reports no
   # advisories at all
 

@@ -16,6 +16,26 @@ Currently `yarn audit` has several issues making it difficult to use in a CI pip
 
 `improved-yarn-audit` provides a wrapper around the `yarn audit` command which addresses all of the above problems.
 
+## Yarn Version Support
+
+| Yarn version | Supported |
+|---|---|
+| 1.x (Classic) | ✅ Yes |
+| 2.x / 3.x (Berry) | ❌ No - end of life, and their audit output differs from both |
+| 4.x (Berry) | ✅ Yes |
+
+The yarn major version is auto-detected using `yarn --version`, and any
+unsupported version is rejected with an error. If auto-detection is ever wrong
+for your setup, you can force a version:
+
+```
+yarn run improved-yarn-audit --yarn-major 4
+```
+
+Note that `yarn npm audit` (yarn 4) exits non-zero whenever advisories are
+reported - improved-yarn-audit accounts for this, and its own exit code always
+means the number of reported (non-excluded) advisories.
+
 ## Installing
 
 Run:
