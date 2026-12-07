@@ -87,7 +87,10 @@ fi
 echo "Creating yarn 4 project with the latest express..."
 createProject "${workDir}/clean-v4" "iya-integration-v4" "yarn@${yarn4Version}"
 
-if ! installOutput="$(cd "${workDir}/clean-v4" && PATH="${yarn4Bin}:${PATH}" yarn install --silent 2>&1)"; then
+# --no-immutable: yarn 4 defaults to immutable (frozen-lockfile) installs in
+# any CI environment (GITHUB_ACTIONS/CI set), which forbids creating a new
+# lockfile. These throwaway projects deliberately start without one.
+if ! installOutput="$(cd "${workDir}/clean-v4" && PATH="${yarn4Bin}:${PATH}" yarn install --no-immutable --silent 2>&1)"; then
   echo "${installOutput}"
   echo "yarn 4 install failed"
   exit 1
