@@ -46,7 +46,9 @@ asserts.
   `huge.ndjson` / `empty.ndjson` are yarn 1 shape (NDJSON `auditAdvisory` lines +
   final `auditSummary`); `vulnerable-berry.ndjson` / `empty-berry.ndjson` are
   yarn 4 shape (NDJSON table-shape lines, one per advisory/package pair, no
-  summary).
+  summary). Test 33 in `test/test.sh` guards that the berry fixtures keep
+  matching the real `yarn npm audit --json` output shape (last verified
+  against yarn 4.9.2).
 - `test/mocks/test-*.iyarc`, `test-*.args` — exclusion-list fixtures used by
   individual tests.
 - `test/vunerable-package.json`, `test/vunerable-yarn.lock`, `test/huge-*`,
