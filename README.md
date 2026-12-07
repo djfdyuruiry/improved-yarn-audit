@@ -139,7 +139,7 @@ npx improved-yarn-audit --help
 You can specify a specific version if you wish:
 
 ```
-npx improved-yarn-audit@3.0.4
+npx improved-yarn-audit@3.1.0
 ```
 
 ## NPM Users
