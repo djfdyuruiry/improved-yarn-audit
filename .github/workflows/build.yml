@@ -9,13 +9,18 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "26"]
+    name: Node ${{ matrix.node-version }}
     steps:
       - uses: actions/checkout@v2
 
       - name: Install Node.JS Version
         shell: bash -l -eo pipefail {0}
-        run: nvm install
+        run: nvm install ${{ matrix.node-version }}
 
       - name: Test
         shell: bash -l -eo pipefail {0}
-        run: nvm use && yarn test
+        run: nvm use ${{ matrix.node-version }} && yarn test

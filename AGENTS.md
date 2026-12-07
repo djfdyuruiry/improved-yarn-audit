@@ -54,7 +54,8 @@ asserts.
 - `test/vunerable-package.json`, `test/vunerable-yarn.lock`, `test/huge-*`,
   `test/vunerable-berry-*`, `test/unsupported-*` — fixture "projects" copied
   into a temp dir by the suite.
-- `.github/workflows/build.yml` — CI: ubuntu-latest, `nvm install && yarn test`.
+- `.github/workflows/build.yml` — CI: ubuntu-latest, matrix over the
+  supported Node.js LTS versions (22 and 26), `nvm install && yarn test`.
 
 ## Running the tests
 
@@ -124,8 +125,9 @@ If you change fixture advisory data, re-derive the expected exit codes in
 
 - Commit messages: imperative subject, `test:`/`chore(readme):`-style prefixes are
   in use (see git log).
-- `.nvmrc` pins the Node.js version (currently `v26`, the current LTS). CI's
-  `nvm install` reads it; bump it when a new Node LTS lands.
+- `.nvmrc` pins the Node.js version for local development (currently `v26`,
+  the current LTS). CI tests a matrix of supported versions instead; bump
+  both when a new Node LTS lands.
 - `yarn.lock` is empty by design (no dependencies) — don't be surprised by it,
   and don't delete it (the tests rely on its presence and sentinel line).
 - The typo "vunerable" is baked into fixture filenames (`test/vunerable-*`);
