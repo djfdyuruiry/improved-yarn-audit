@@ -39,8 +39,21 @@ yarn1Bin="${workDir}/yarn1/node_modules/.bin"
 
 echo "Preparing yarn ${yarn4Version} via corepack..."
 mkdir -p "${workDir}/yarn4bin"
-corepack prepare "yarn@${yarn4Version}" >/dev/null || exit 1
-corepack enable --install-directory "${workDir}/yarn4bin" 2>/dev/null || exit 1
+
+# Node.js 25+ no longer ships corepack, so it may not be on PATH at all.
+# Fall back to installing it from npm (it is published as a regular package)
+# when the system one is missing.
+if command -v corepack >/dev/null 2>&1; then
+  corepackBin="corepack"
+else
+  echo "corepack not found on PATH - installing it from npm..."
+  npm install --prefix "${workDir}/corepack" corepack \
+    --no-audit --no-fund --loglevel=error || exit 1
+  corepackBin="${workDir}/corepack/node_modules/.bin/corepack"
+fi
+
+"${corepackBin}" prepare "yarn@${yarn4Version}" >/dev/null || exit 1
+"${corepackBin}" enable --install-directory "${workDir}/yarn4bin" 2>/dev/null || exit 1
 
 yarn4Bin="${workDir}/yarn4bin"
 
