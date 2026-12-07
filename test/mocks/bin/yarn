@@ -1,0 +1,44 @@
+#! /usr/bin/env bash
+set -euo pipefail
+
+# Mock `yarn` binary used by the improved-yarn-audit test suite.
+#
+# The test harness puts this directory at the front of PATH, so every
+# `yarn` invocation made by bin/improved-yarn-audit lands here instead of a
+# real yarn install/audit.
+#
+# Only `yarn audit --json` is implemented: it prints a canned audit report
+# (NDJSON, the same line-per-advisory shape as real `yarn audit --json`
+# output) and exits 0, like a real audit of a project with vulnerabilities.
+#
+# The fixture to report is selected by a sentinel comment on the first line of
+# the yarn.lock in the current working directory:
+#
+#   # mock-fixture: vulnerable  -> fixtures/vulnerable.ndjson
+#   # mock-fixture: huge        -> fixtures/huge.ndjson
+#   no yarn.lock                -> fixtures/empty.ndjson
+
+scriptDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fixtureDir="${scriptDir}/../fixtures"
+
+if [ "${1:-}" != "audit" ]; then
+  echo "mock yarn: unsupported command: $*" >&2
+  exit 0
+fi
+
+fixture="empty.ndjson"
+
+if [ -f yarn.lock ]; then
+  sentinel="$(head -n 1 yarn.lock)"
+
+  case "${sentinel}" in
+    "# mock-fixture: vulnerable")
+      fixture="vulnerable.ndjson"
+      ;;
+    "# mock-fixture: huge")
+      fixture="huge.ndjson"
+      ;;
+  esac
+fi
+
+cat "${fixtureDir}/${fixture}"
